@@ -1,0 +1,119 @@
+<!doctype html>
+<html lang="ko">
+<head><base target="_top"><meta charset="utf-8">
+<style>
+*{box-sizing:border-box}body{margin:0;background:#f1f6f5;color:#18312f;font:16px system-ui,sans-serif}
+main{max-width:570px;margin:auto;padding:24px 16px}h1{font-size:25px;margin:0 0 18px}
+form{background:white;padding:18px;border:1px solid #cbdcd8;border-radius:16px}
+label,summary{display:block;font-weight:650;margin:16px 0 7px}input,textarea,button{font:inherit}
+input,textarea{width:100%;padding:10px;border:1px solid #829a97;border-radius:8px;color:inherit;background:#fff}
+textarea{min-height:94px;resize:vertical}.calendar{display:grid;grid-template-columns:repeat(7,1fr);gap:4px;text-align:center}
+.calendar span{font-size:13px;padding:6px 0}.calendar button,.month button{border:0;border-radius:7px;background:#edf4f3;color:#18312f;min-height:40px;cursor:pointer}
+.calendar button[aria-pressed=true],#save{background:#155e55;color:white}.month{display:flex;align-items:center;justify-content:space-between;margin:4px 0 8px}
+.month button{min-width:44px}output{display:block;padding:11px;background:#edf4f3;border-radius:8px;overflow-wrap:anywhere}
+#save{border:0;border-radius:8px;padding:12px;width:100%;margin-top:14px;font-weight:bold}button:disabled{opacity:.55}fieldset{border:0;margin:0;padding:0;min-width:0}#status{margin:12px 0 0;white-space:pre-wrap}
+</style></head>
+<body><main><h1>시설안전점검 및 업무일지</h1>
+<form id="form"><fieldset id="fields">
+<div class="month"><button type="button" id="prev" aria-label="이전 달">‹</button><strong id="month" aria-live="polite"></strong><button type="button" id="next" aria-label="다음 달">›</button></div>
+<div class="calendar" id="calendar" aria-label="업무일자 선택"></div>
+<details><summary>제목 설정</summary><label for="prefix">제목 앞부분</label><input id="prefix" maxlength="100" required value="시설안전점검 및 업무일지"></details>
+<label for="preview">상신 제목</label><output id="preview"></output>
+<label for="repair">보수내용</label><textarea id="repair" maxlength="45000"></textarea>
+<label for="work">업무내용 및 슈퍼비젼</label><textarea id="work" maxlength="45000"></textarea>
+<button type="button" id="load">이 날짜 기존 내용 불러오기</button>
+<button id="save">이 날짜에 내용 추가</button>
+</fieldset><p id="status" role="status"></p></form></main>
+<script>
+const get = id => document.getElementById(id);
+const weekdays = '일월화수목금토';
+const pad = value => String(value).padStart(2,'0');
+const iso = (year,month,day) => year+'-'+pad(month+1)+'-'+pad(day);
+let selected = new Intl.DateTimeFormat('sv-SE',{timeZone:'Asia/Seoul',year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date());
+const start = selected.split('-').map(Number);
+let month = new Date(Date.UTC(start[0],start[1]-1,1));
+let pending = null;
+let editing = null;
+function resetEditor() {
+  editing = null;
+  pending = null;
+  get('repair').value = '';
+  get('work').value = '';
+  get('save').textContent = '이 날짜에 내용 추가';
+}
+get('load').onclick = () => {
+  if ((get('repair').value || get('work').value) && !confirm('현재 입력 중인 내용을 바꾸고 기존 내용을 불러올까요?')) return;
+  get('fields').disabled = true;
+  google.script.run.withSuccessHandler(result => {
+    resetEditor();
+    if (result) {
+      editing = result.revision;
+      get('repair').value = result.repair;
+      get('work').value = result.work;
+      get('prefix').value = result.title.replace(/\(\d{4}\.\d{2}\.\d{2}\([일월화수목금토]\)$/, '');
+      get('save').textContent = '기존 내용 수정 저장';
+      preview();
+    }
+    get('status').textContent = result ? '기존 내용을 불러왔습니다.' : '이 날짜에 저장된 내용이 없습니다.';
+    get('fields').disabled = false;
+  }).withFailureHandler(error => {
+    get('status').textContent = error.message;
+    get('fields').disabled = false;
+  }).getDailyLog(selected);
+};
+try { get('prefix').value = localStorage.getItem('jobstar-prefix') || get('prefix').value; } catch (_) {}
+function preview() {
+  const [y,m,d] = selected.split('-');
+  const weekday = weekdays[new Date(Date.UTC(+y,+m-1,+d)).getUTCDay()];
+  get('preview').textContent = get('prefix').value.trim()+'('+y+'.'+m+'.'+d+'('+weekday+')';
+}
+function render() {
+  const year = month.getUTCFullYear(), index = month.getUTCMonth(), calendar = get('calendar');
+  get('month').textContent = year+'년 '+(index+1)+'월';
+  calendar.replaceChildren();
+  for (const name of weekdays) calendar.append(Object.assign(document.createElement('span'),{textContent:name}));
+  for (let i=0;i<month.getUTCDay();i++) calendar.append(document.createElement('span'));
+  const days = new Date(Date.UTC(year,index+1,0)).getUTCDate();
+  for (let day=1;day<=days;day++) {
+    const date = iso(year,index,day), button = document.createElement('button');
+    button.type = 'button';
+    button.textContent = day;
+    button.setAttribute('aria-label',date);
+    button.setAttribute('aria-pressed',String(date===selected));
+    button.onclick = () => {
+      if (date!==selected && (get('repair').value || get('work').value) &&
+          !confirm('날짜를 바꾸면 현재 입력 중인 내용이 지워집니다. 계속할까요?')) return;
+      if (date!==selected) resetEditor();
+      selected = date; render(); calendar.querySelector('[aria-pressed=true]').focus(); };
+    calendar.append(button);
+  }
+  preview();
+}
+get('prev').onclick = () => { month.setUTCMonth(month.getUTCMonth()-1); render(); };
+get('next').onclick = () => { month.setUTCMonth(month.getUTCMonth()+1); render(); };
+get('prefix').oninput = () => {
+  try { localStorage.setItem('jobstar-prefix',get('prefix').value.trim()); } catch (_) {}
+  preview();
+};
+get('form').onsubmit = event => {
+  event.preventDefault();
+  const entry = {date:selected,mode:editing===null?'append':'replace',expected:editing,prefix:get('prefix').value.trim(),repair:get('repair').value,work:get('work').value};
+  if (!entry.prefix || ![entry.repair,entry.work].some(value=>value.trim())) {
+    get('status').textContent = '제목과 두 내용 칸 중 하나 이상을 입력해 주세요.';
+    return;
+  }
+  const key = JSON.stringify(entry);
+  if (!pending || pending.key !== key) pending = {key,id:crypto.randomUUID()};
+  get('fields').disabled = true;
+  get('status').textContent = '저장 중…';
+  google.script.run.withSuccessHandler(result => {
+    get('status').textContent = '시트 저장 완료\n'+result.title;
+    resetEditor();
+    get('fields').disabled = false;
+  }).withFailureHandler(error => {
+    get('status').textContent = '저장 결과를 확인하지 못했습니다. '+error.message;
+    get('fields').disabled = false;
+  }).saveDailyLog({...entry,id:pending.id});
+};
+render();
+</script></body></html>

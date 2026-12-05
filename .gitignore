@@ -1,0 +1,9 @@
+jobstar-pc.json
+.vs/
+*.vcxproj.user
+packages/
+x64/
+Debug/
+Release/
+*.pdb
+*.obj

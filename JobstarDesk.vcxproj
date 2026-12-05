@@ -1,0 +1,46 @@
+<Project DefaultTargets="Build" xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
+  <ItemGroup Label="ProjectConfigurations">
+    <ProjectConfiguration Include="Release|x64"><Configuration>Release</Configuration><Platform>x64</Platform></ProjectConfiguration>
+    <ProjectConfiguration Include="Debug|x64"><Configuration>Debug</Configuration><Platform>x64</Platform></ProjectConfiguration>
+  </ItemGroup>
+  <PropertyGroup Label="Globals">
+    <VCProjectVersion>17.0</VCProjectVersion>
+    <ProjectGuid>{C8B75B72-7328-46D9-BEAC-02C022E30D98}</ProjectGuid>
+    <Keyword>MFCProj</Keyword>
+    <RootNamespace>JobstarDesk</RootNamespace>
+    <WindowsTargetPlatformVersion>10.0</WindowsTargetPlatformVersion>
+  </PropertyGroup>
+  <Import Project="$(VCTargetsPath)\Microsoft.Cpp.Default.props" />
+  <PropertyGroup Label="Configuration">
+    <ConfigurationType>Application</ConfigurationType><PlatformToolset>v143</PlatformToolset>
+    <CharacterSet>Unicode</CharacterSet><UseOfMfc>Dynamic</UseOfMfc>
+    <UseDebugLibraries Condition="'$(Configuration)'=='Debug'">true</UseDebugLibraries>
+    <UseDebugLibraries Condition="'$(Configuration)'=='Release'">false</UseDebugLibraries>
+  </PropertyGroup>
+  <Import Project="$(VCTargetsPath)\Microsoft.Cpp.props" />
+  <PropertyGroup><WebViewPackage>$(MSBuildProjectDirectory)\packages\Microsoft.Web.WebView2.1.0.2903.40</WebViewPackage></PropertyGroup>
+  <ItemDefinitionGroup>
+    <ClCompile>
+      <LanguageStandard>stdcpp17</LanguageStandard><ExceptionHandling>Sync</ExceptionHandling>
+      <AdditionalOptions>/utf-8 %(AdditionalOptions)</AdditionalOptions>
+      <AdditionalIncludeDirectories>$(WebViewPackage)\build\native\include;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+    </ClCompile>
+    <Link>
+      <SubSystem>Windows</SubSystem>
+      <AdditionalLibraryDirectories>$(WebViewPackage)\build\native\x64;%(AdditionalLibraryDirectories)</AdditionalLibraryDirectories>
+      <AdditionalDependencies>WebView2LoaderStatic.lib;bcrypt.lib;advapi32.lib;windowsapp.lib;shlwapi.lib;shell32.lib;version.lib;%(AdditionalDependencies)</AdditionalDependencies>
+    </Link>
+  </ItemDefinitionGroup>
+  <ItemGroup>
+    <ClCompile Include="JobstarDesk.cpp" /><ClCompile Include="Accounts.cpp" />
+    <ClInclude Include="Defaults.h" /><ClInclude Include="Accounts.h" /><ClInclude Include="resource.h" />
+    <ResourceCompile Include="JobstarDesk.rc" />
+  </ItemGroup>
+  <Target Name="CheckWebView2" BeforeTargets="PrepareForBuild" Condition="!Exists('$(WebViewPackage)\build\native\include\WebView2.h')">
+    <Error Text="WebView2 package is missing. Run BUILD.bat first." />
+  </Target>
+  <Target Name="CopyScripts" AfterTargets="Build">
+    <Copy SourceFiles="$(MSBuildProjectDirectory)\scripts\editor.js" DestinationFolder="$(OutDir)scripts" />
+  </Target>
+  <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
+</Project>
