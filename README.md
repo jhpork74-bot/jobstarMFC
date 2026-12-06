@@ -9,9 +9,13 @@ Visual Studio 2022용 C++ MFC 프로젝트입니다. 한 Windows 창 안에 WebV
 
 ## 연결 주소 설정
 
-- `Defaults.h`의 `JOBSTAR_ORIGIN`을 사용하는 잡스타 서버 주소로 바꾼 뒤 빌드합니다. 공개 소스에는 예시 주소를 넣었습니다.
+- 실행 파일 옆 `jobstar-pc.json`의 `jobstarOrigin`에 사용하는 잡스타 서버의 기본 주소를 입력합니다. 예를 들어 `https://jobstar.example.invalid`처럼 경로 없이 입력합니다. 실행 파일을 받은 뒤 설정할 수 있습니다.
 - `jobstar-pc.json`에 실제 Apps Script 웹앱 주소와 PC 연결 키를 설정합니다. 이 파일은 개인 PC에 보관합니다.
 - 새 Apps Script 프로젝트에는 `web` 폴더 파일을 모두 추가하고 스크립트 속성 `JOBSTAR_SPREADSHEET_ID`에 대상 스프레드시트 ID를 설정합니다. 기존 프로젝트에서 자체 `Code.gs`를 사용하고 있다면 기존 시트 연결을 유지할 수 있습니다.
+
+## Windows 실행 파일 다운로드
+
+GitHub **Actions → Build Windows x64**에서 성공한 실행을 열고, **Artifacts → JobstarDesk-Windows-x64**를 다운로드해 압축을 풉니다. `JobstarDesk.exe` 옆에 `scripts` 폴더와 위의 연결 설정을 둡니다. 실행 PC에는 **Microsoft Edge WebView2 Runtime**과 **Microsoft Visual C++ Redistributable x64**가 필요할 수 있습니다.
 
 ## Windows에서 실행 파일 만들기
 

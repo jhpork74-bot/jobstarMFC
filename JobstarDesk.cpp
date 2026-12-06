@@ -9,6 +9,7 @@
 #include <algorithm>
 #include <WebView2.h>
 #include <wrl.h>
+#include <winrt/Windows.Foundation.Collections.h>
 #include <winrt/Windows.Data.Json.h>
 #include <array>
 #include <filesystem>
@@ -19,6 +20,7 @@
 #include <stdexcept>
 #include <iterator>
 #include <vector>
+#include <regex>
 #include "Defaults.h"
 #include "Accounts.h"
 
@@ -27,9 +29,9 @@ using Microsoft::WRL::ComPtr;
 using namespace winrt::Windows::Data::Json;
 
 namespace {
-constexpr wchar_t kList[] = JOBSTAR_ORIGIN L"/documentBox.aspx?id=FormBox";
-constexpr wchar_t kNew[] = JOBSTAR_ORIGIN L"/Approval/Draft.aspx?mode=MQ%3d%3d&docid=MA%3d%3d&formId=NTg3";
-constexpr wchar_t kDraftPrefix[] = JOBSTAR_ORIGIN L"/Approval/Draft.aspx?";
+constexpr wchar_t kList[] = L"/documentBox.aspx?id=FormBox";
+constexpr wchar_t kNew[] = L"/Approval/Draft.aspx?mode=MQ%3d%3d&docid=MA%3d%3d&formId=NTg3";
+constexpr wchar_t kDraftPrefix[] = L"/Approval/Draft.aspx?";
 constexpr UINT kGo=100, kRefresh=110, kBack=120, kHome=130;
 constexpr UINT kDate=140, kLoad=141, kSave=142, kSubmit=143;
 using Reply=std::function<void(const JsonObject&)>;
@@ -106,6 +108,7 @@ class DeskWindow final : public CFrameWnd {
     CDateTimeCtrl calendar_;
     CButton load_, save_, submit_, settings_, mappingButton_;
     CStatic status_;
+    CString jobstarOrigin_=JOBSTAR_ORIGIN;
     CString webUrl_=kWebDefault, key_, editor_, rpcNonce_, draftNonce_, draftDocument_;
     CString operation_, operationToken_, operationDate_, operationDoc_;
     Reply rpcReply_, draftReply_;
@@ -133,7 +136,8 @@ class DeskWindow final : public CFrameWnd {
     }
     bool draftSource() {
         const auto url=source(1);
-        return url.Left(static_cast<int>(wcslen(kDraftPrefix))).CompareNoCase(kDraftPrefix)==0;
+        const CString prefix=jobstarOrigin_+kDraftPrefix;
+        return url.Left(prefix.GetLength()).CompareNoCase(prefix)==0;
     }
     void finish(const CString& message) {
         busy_=false; bindingNew_=false;
@@ -336,7 +340,7 @@ class DeskWindow final : public CFrameWnd {
             pendingRow_=row; pendingToken_=token;
             deadline_=GetTickCount64()+45000;
             status(L"새 업무일자 기안 화면을 여는 중입니다.");
-            if (FAILED(panes_[1].view->Navigate(kNew))) finish(L"새 기안 연결 대기 상태를 확인하세요.");
+            if (FAILED(panes_[1].view->Navigate(jobstarOrigin_+kNew))) finish(L"새 기안 연결 대기 상태를 확인하세요.");
         });
     }
     void useOpenDraft(const JsonArray& row) {
@@ -678,6 +682,12 @@ public:
             const auto contents=readUtf8(directory/L"jobstar-pc.json");
             if (!contents.IsEmpty()) {
                 const auto config=JsonObject::Parse(contents.GetString());
+                auto origin=from(config.GetNamedString(L"jobstarOrigin",L""));
+                origin.Trim();
+                if (origin.Right(1)==L"/") origin.Truncate(origin.GetLength()-1);
+                static const std::wregex originPattern(L"https?://[A-Za-z0-9][A-Za-z0-9.-]*(:[0-9]{1,5})?",
+                    std::regex_constants::icase);
+                if (std::regex_match(origin.GetString(),originPattern)) jobstarOrigin_=origin;
                 const auto url=from(config.GetNamedString(L"url",L""));
                 const auto key=from(config.GetNamedString(L"key",L""));
                 if (trustedWeb(url) && key.GetLength()==64 && key.SpanIncluding(L"0123456789abcdef")==key) {
@@ -689,7 +699,7 @@ public:
         const DWORD child=WS_CHILD|WS_VISIBLE;
         const auto rect=CRect(0,0,1,1);
         const wchar_t* names[]={L"잡스타 문서 목록",L"업무일지 기안",L"모바일 업무일지 웹앱"};
-        const CString urls[]={kList,L"about:blank",webUrl_};
+        const CString urls[]={jobstarOrigin_+kList,L"about:blank",webUrl_};
         for (int i=0;i<3;i++) {
             auto& p=panes_[i]; p.initial=urls[i];
             p.label.Create(names[i],child,rect,this);
