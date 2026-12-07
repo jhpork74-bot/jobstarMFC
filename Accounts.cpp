@@ -1,4 +1,4 @@
-#include "Accounts.h"
+﻿#include "Accounts.h"
 #include "resource.h"
 #include <bcrypt.h>
 #include <wincred.h>
@@ -10,6 +10,7 @@
 namespace {
 constexpr wchar_t kJob[]=L"JobstarDesk/Jobstar";
 constexpr wchar_t kGoogle[]=L"JobstarDesk/Google";
+constexpr wchar_t kConnection[]=L"JobstarDesk/PCConnection";
 constexpr wchar_t kDesk[]=L"JobstarDesk/Startup";
 constexpr ULONG kIterations=600000;
 constexpr DWORD kVerifierVersion=1;
@@ -97,10 +98,33 @@ void limit(CDialog& dialog,UINT id,UINT max) { dialog.SendDlgItemMessage(id,EM_L
 
 class AccountDialog final : public CDialog {
     ReadResult job_=read(kJob), google_=read(kGoogle), desk_=read(kDesk);
+    const DeskConnection* connection_;
+    bool checking_{};
+    std::function<void(DeskConnection,std::function<void(CString)>)> checkConnection_;
 public:
-    explicit AccountDialog(CWnd* parent):CDialog(IDD_ACCOUNTS,parent) {}
+    AccountDialog(CWnd* parent,const DeskConnection* connection,std::function<void(DeskConnection,std::function<void(CString)>)> checkConnection)
+        :CDialog(IDD_ACCOUNTS,parent),connection_(connection),checkConnection_(std::move(checkConnection)) {}
+    BOOL OnCommand(WPARAM w,LPARAM l) override {
+        if (LOWORD(w)==IDC_SHOW_PC_KEY && HIWORD(w)==BN_CLICKED && connection_ && !checking_) {
+            auto* key=GetDlgItem(IDC_PC_KEY);
+            const bool visible=IsDlgButtonChecked(IDC_SHOW_PC_KEY)==BST_CHECKED;
+            key->SendMessage(EM_SETPASSWORDCHAR,visible?0:L'●');
+            key->Invalidate();
+            return TRUE;
+        }
+        if (LOWORD(w)==IDC_TEST_CONNECTION && connection_ && !checking_) { EndDialog(IDC_TEST_CONNECTION); return TRUE; }
+        return CDialog::OnCommand(w,l);
+    }
     BOOL OnInitDialog() override {
         CDialog::OnInitDialog();
+        for (const auto id:{IDC_WEBAPP_URL,IDC_SPREADSHEET_ID,IDC_PC_KEY,IDC_SHOW_PC_KEY,IDC_TEST_CONNECTION})
+            GetDlgItem(id)->EnableWindow(connection_!=nullptr);
+        if (connection_) {
+            SetDlgItemText(IDC_WEBAPP_URL,connection_->url);
+            SetDlgItemText(IDC_SPREADSHEET_ID,connection_->spreadsheetId);
+            GetDlgItem(IDC_PC_KEY)->SendMessage(EM_SETPASSWORDCHAR,L'●');
+            SetDlgItemText(IDC_PC_KEY,connection_->key);
+        }
         SetDlgItemText(IDC_JOB_ID,userOf(job_));
         SetDlgItemText(IDC_GOOGLE_ID,userOf(google_));
         SetDlgItemText(IDC_DESK_ID,userOf(desk_));
@@ -108,7 +132,9 @@ public:
         for (const auto id:{IDC_JOB_PASSWORD,IDC_GOOGLE_PASSWORD,IDC_DESK_PASSWORD,IDC_DESK_REPEAT}) limit(*this,id,256);
         return TRUE;
     }
+    void OnCancel() override { if (!checking_) CDialog::OnCancel(); }
     void OnOK() override {
+        if (checking_) return;
         if (!readable(job_) || !readable(google_) || !readable(desk_)) {
             AfxMessageBox(L"Windows 자격 증명 관리자에 접근하지 못했습니다.");
             return;
@@ -158,6 +184,25 @@ public:
             return;
         }
         for (auto id:{IDC_JOB_PASSWORD,IDC_GOOGLE_PASSWORD,IDC_DESK_PASSWORD,IDC_DESK_REPEAT}) SetDlgItemText(id,L"");
+        if (connection_) {
+            DeskConnection selected;
+            GetDlgItemText(IDC_WEBAPP_URL,selected.url);
+            GetDlgItemText(IDC_SPREADSHEET_ID,selected.spreadsheetId);
+            GetDlgItemText(IDC_PC_KEY,selected.key);
+            checking_=true;
+            for (auto id:{IDOK,IDCANCEL,IDC_TEST_CONNECTION,IDC_WEBAPP_URL,IDC_SPREADSHEET_ID,IDC_PC_KEY,IDC_SHOW_PC_KEY})
+                GetDlgItem(id)->EnableWindow(FALSE);
+            SetDlgItemText(IDC_CONNECTION_STATUS,L"웹앱과 Google 시트 연결을 확인하는 중입니다…");
+            checkConnection_(std::move(selected),[this](CString error) {
+                checking_=false;
+                if (error.IsEmpty()) { CDialog::OnOK(); return; }
+                job_=read(kJob); google_=read(kGoogle); desk_=read(kDesk);
+                SetDlgItemText(IDC_CONNECTION_STATUS,error);
+                for (auto id:{IDOK,IDCANCEL,IDC_TEST_CONNECTION,IDC_WEBAPP_URL,IDC_SPREADSHEET_ID,IDC_PC_KEY,IDC_SHOW_PC_KEY})
+                    GetDlgItem(id)->EnableWindow(TRUE);
+            });
+            return;
+        }
         CDialog::OnOK();
     }
 };
@@ -212,13 +257,49 @@ CString hashProfile(const CString& source) {
 }
 } // namespace
 
-bool EditDeskAccounts(CWnd* parent) {
-    AccountDialog dialog(parent);
-    return dialog.DoModal()==IDOK;
+bool ReadDeskConnection(const CString& ini,DeskConnection& settings) {
+    wchar_t url[2048]{}, origin[512]{}, draft[2048]{}, spreadsheet[256]{};
+    if (!GetPrivateProfileStringW(L"Connection",L"Url",L"",url,_countof(url),ini)) return false;
+    GetPrivateProfileStringW(L"Connection",L"Origin",L"",origin,_countof(origin),ini);
+    GetPrivateProfileStringW(L"Connection",L"DraftUrl",L"",draft,_countof(draft),ini);
+    GetPrivateProfileStringW(L"Connection",L"SpreadsheetId",L"",spreadsheet,_countof(spreadsheet),ini);
+    settings={url,origin,L"",draft,spreadsheet};
+    const auto credential=read(kConnection);
+    if (credential.record && credential.record->UserName && settings.url==credential.record->UserName &&
+        credential.record->CredentialBlobSize==64*sizeof(wchar_t)) {
+        wchar_t key[65]{};
+        memcpy(key,credential.record->CredentialBlob,64*sizeof(wchar_t));
+        settings.key=key;
+        SecureZeroMemory(key,sizeof(key));
+    }
+    return true;
+}
+bool SaveDeskConnection(const CString& ini,const DeskConnection& value) {
+    const auto previous=read(kConnection);
+    if (!readable(previous) || !write(kConnection,value.url,value.key.GetString(),
+        static_cast<DWORD>(value.key.GetLength()*sizeof(wchar_t)))) return false;
+    const CString url=L"Url="+value.url, origin=L"Origin="+value.origin;
+    std::vector<wchar_t> section;
+    section.insert(section.end(),url.GetString(),url.GetString()+url.GetLength()+1);
+    section.insert(section.end(),origin.GetString(),origin.GetString()+origin.GetLength()+1);
+    const CString draft=L"DraftUrl="+value.draftUrl;
+    section.insert(section.end(),draft.GetString(),draft.GetString()+draft.GetLength()+1);
+    const CString spreadsheet=L"SpreadsheetId="+value.spreadsheetId;
+    section.insert(section.end(),spreadsheet.GetString(),spreadsheet.GetString()+spreadsheet.GetLength()+1);
+    section.push_back(0);
+    if (WritePrivateProfileSectionW(L"Connection",section.data(),ini)) return true;
+    if (previous.record) write(kConnection,previous.record->UserName,
+        previous.record->CredentialBlob,previous.record->CredentialBlobSize);
+    else CredDeleteW(kConnection,CRED_TYPE_GENERIC,0);
+    return false;
+}
+INT_PTR EditDeskAccounts(CWnd* parent,const DeskConnection* connection,std::function<void(DeskConnection,std::function<void(CString)>)> checkConnection) {
+    AccountDialog dialog(parent,connection,std::move(checkConnection));
+    return dialog.DoModal();
 }
 bool AuthenticateDesk() {
     auto saved=read(kDesk);
-    if (saved.error==ERROR_NOT_FOUND) return EditDeskAccounts(nullptr);
+    if (saved.error==ERROR_NOT_FOUND) return EditDeskAccounts(nullptr)==IDOK;
     if (!saved.record) {
         AfxMessageBox(L"프로그램 실행 계정을 Windows 자격 증명 관리자에서 읽을 수 없습니다.");
         return false;
@@ -237,4 +318,9 @@ CString DeskProfileName() {
         identity+=part+id;
     }
     return hashProfile(identity);
+}
+
+
+CString DeskLoginId() {
+    return userOf(read(kDesk));
 }
