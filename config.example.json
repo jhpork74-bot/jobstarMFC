@@ -1,5 +1,4 @@
 {
   "url": "https://script.google.com/macros/s/REPLACE_WITH_DEPLOYMENT_ID/exec",
-  "key": "",
-  "jobstarOrigin": "http://jobstar.example.invalid"
+  "jobstarOrigin": "https://jobstar.example.invalid"
 }

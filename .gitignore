@@ -7,3 +7,9 @@ Debug/
 Release/
 *.pdb
 *.obj
+
+*.ilk
+*.zip
+jobstar-pc.json
+
+web-update.json

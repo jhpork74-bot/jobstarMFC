@@ -1,194 +1,12 @@
-#include "Accounts.h"
-#include "resource.h"
+﻿#include "Accounts.h"
 #include <bcrypt.h>
 #include <wincred.h>
 #include <array>
+#include <cstring>
 #include <memory>
 #include <vector>
-#include <cstring>
 
 namespace {
-constexpr wchar_t kJob[]=L"JobstarDesk/Jobstar";
-constexpr wchar_t kGoogle[]=L"JobstarDesk/Google";
-constexpr wchar_t kDesk[]=L"JobstarDesk/Startup";
-constexpr ULONG kIterations=600000;
-constexpr DWORD kVerifierVersion=1;
-
-struct FreeCredential {
-    void operator()(CREDENTIALW* item) const noexcept {
-        if (!item) return;
-        if (item->CredentialBlob && item->CredentialBlobSize)
-            SecureZeroMemory(item->CredentialBlob,item->CredentialBlobSize);
-        CredFree(item);
-    }
-};
-using Credential=std::unique_ptr<CREDENTIALW,FreeCredential>;
-struct ReadResult { Credential record; DWORD error; };
-ReadResult read(const wchar_t* name) {
-    PCREDENTIALW value=nullptr;
-    if (CredReadW(name,CRED_TYPE_GENERIC,0,&value)) return {Credential(value),ERROR_SUCCESS};
-    return {nullptr,GetLastError()};
-}
-bool write(const wchar_t* target,const CString& user,const void* data,DWORD length) {
-    CREDENTIALW info{};
-    info.Type=CRED_TYPE_GENERIC;
-    info.TargetName=const_cast<LPWSTR>(target);
-    info.UserName=const_cast<LPWSTR>(user.GetString());
-    info.CredentialBlob=static_cast<LPBYTE>(const_cast<void*>(data));
-    info.CredentialBlobSize=length;
-    info.Persist=CRED_PERSIST_LOCAL_MACHINE;
-    return CredWriteW(&info,0)!=FALSE;
-}
-bool readable(const ReadResult& result) {
-    return result.error==ERROR_SUCCESS || result.error==ERROR_NOT_FOUND;
-}
-struct Password {
-    CString text;
-    ~Password() {
-        const auto length=text.GetLength();
-        if (length) {
-            SecureZeroMemory(text.GetBuffer(length),static_cast<size_t>(length)*sizeof(wchar_t));
-            text.ReleaseBuffer(0);
-        }
-    }
-};
-struct Verifier {
-    DWORD version=kVerifierVersion;
-    std::array<UCHAR,16> salt{};
-    std::array<UCHAR,32> hash{};
-};
-bool derive(const CString& password,const Verifier& record,std::array<UCHAR,32>& result) {
-    BCRYPT_ALG_HANDLE provider=nullptr;
-    if (BCryptOpenAlgorithmProvider(&provider,BCRYPT_SHA256_ALGORITHM,nullptr,BCRYPT_ALG_HANDLE_HMAC_FLAG)<0) return false;
-    const auto outcome=BCryptDeriveKeyPBKDF2(provider,
-        reinterpret_cast<PUCHAR>(const_cast<LPWSTR>(password.GetString())),
-        static_cast<ULONG>(password.GetLength()*sizeof(wchar_t)),
-        const_cast<PUCHAR>(record.salt.data()),static_cast<ULONG>(record.salt.size()),
-        kIterations,result.data(),static_cast<ULONG>(result.size()),0);
-    BCryptCloseAlgorithmProvider(provider,0);
-    return outcome>=0;
-}
-bool verify(const CREDENTIALW& credential,const CString& user,const CString& password) {
-    if (!credential.UserName || user.Compare(credential.UserName)!=0 ||
-        credential.CredentialBlobSize!=sizeof(Verifier)) return false;
-    Verifier stored;
-    memcpy(&stored,credential.CredentialBlob,sizeof(stored));
-    if (stored.version!=kVerifierVersion) return false;
-    std::array<UCHAR,32> actual{};
-    const bool calculated=derive(password,stored,actual);
-    unsigned different=0;
-    for (size_t i=0;i<actual.size();i++) different|=actual[i]^stored.hash[i];
-    SecureZeroMemory(actual.data(),actual.size());
-    return calculated && different==0;
-}
-CString userOf(const ReadResult& value) {
-    return value.record && value.record->UserName ? value.record->UserName : L"";
-}
-bool saveSite(const wchar_t* target,const ReadResult& previous,const CString& user,const Password& password) {
-    const auto unchanged=user==userOf(previous) && password.text.IsEmpty();
-    if (unchanged) return true;
-    if (user.IsEmpty()) return false;
-    if (!password.text.IsEmpty())
-        return write(target,user,password.text.GetString(),static_cast<DWORD>(password.text.GetLength()*sizeof(wchar_t)));
-    if (!previous.record) return false;
-    return write(target,user,previous.record->CredentialBlob,previous.record->CredentialBlobSize);
-}
-void limit(CDialog& dialog,UINT id,UINT max) { dialog.SendDlgItemMessage(id,EM_LIMITTEXT,max,0); }
-
-class AccountDialog final : public CDialog {
-    ReadResult job_=read(kJob), google_=read(kGoogle), desk_=read(kDesk);
-public:
-    explicit AccountDialog(CWnd* parent):CDialog(IDD_ACCOUNTS,parent) {}
-    BOOL OnInitDialog() override {
-        CDialog::OnInitDialog();
-        SetDlgItemText(IDC_JOB_ID,userOf(job_));
-        SetDlgItemText(IDC_GOOGLE_ID,userOf(google_));
-        SetDlgItemText(IDC_DESK_ID,userOf(desk_));
-        for (const auto id:{IDC_JOB_ID,IDC_GOOGLE_ID,IDC_DESK_ID}) limit(*this,id,200);
-        for (const auto id:{IDC_JOB_PASSWORD,IDC_GOOGLE_PASSWORD,IDC_DESK_PASSWORD,IDC_DESK_REPEAT}) limit(*this,id,256);
-        return TRUE;
-    }
-    void OnOK() override {
-        if (!readable(job_) || !readable(google_) || !readable(desk_)) {
-            AfxMessageBox(L"Windows 자격 증명 관리자에 접근하지 못했습니다.");
-            return;
-        }
-        CString jobUser,googleUser,deskUser;
-        Password jobPassword,googlePassword,deskPassword,repeat;
-        GetDlgItemText(IDC_JOB_ID,jobUser); jobUser.Trim();
-        GetDlgItemText(IDC_GOOGLE_ID,googleUser); googleUser.Trim();
-        GetDlgItemText(IDC_DESK_ID,deskUser); deskUser.Trim();
-        GetDlgItemText(IDC_JOB_PASSWORD,jobPassword.text);
-        GetDlgItemText(IDC_GOOGLE_PASSWORD,googlePassword.text);
-        GetDlgItemText(IDC_DESK_PASSWORD,deskPassword.text);
-        GetDlgItemText(IDC_DESK_REPEAT,repeat.text);
-        if (deskUser.IsEmpty() || (!desk_.record && deskPassword.text.IsEmpty())) {
-            AfxMessageBox(L"프로그램 실행용 아이디와 비밀번호를 입력하세요.");
-            return;
-        }
-        if (deskPassword.text!=repeat.text) { AfxMessageBox(L"프로그램 비밀번호 확인이 다릅니다."); return; }
-        if ((!jobPassword.text.IsEmpty() && jobUser.IsEmpty()) ||
-            (!googlePassword.text.IsEmpty() && googleUser.IsEmpty()) ||
-            (!jobUser.IsEmpty() && jobUser!=userOf(job_) && jobPassword.text.IsEmpty()) ||
-            (!googleUser.IsEmpty() && googleUser!=userOf(google_) && googlePassword.text.IsEmpty()) ||
-            (jobUser.IsEmpty() && job_.record) || (googleUser.IsEmpty() && google_.record)) {
-            AfxMessageBox(L"잡스타와 Google 계정을 저장할 때 아이디와 비밀번호를 확인하세요.");
-            return;
-        }
-        Verifier verifier;
-        const bool newPassword=!deskPassword.text.IsEmpty();
-        if (newPassword &&
-            (BCryptGenRandom(nullptr,verifier.salt.data(),static_cast<ULONG>(verifier.salt.size()),BCRYPT_USE_SYSTEM_PREFERRED_RNG)<0 ||
-             !derive(deskPassword.text,verifier,verifier.hash))) {
-            AfxMessageBox(L"프로그램 비밀번호 검증 정보를 만들지 못했습니다.");
-            return;
-        }
-        bool deskSaved=true;
-        if (newPassword) deskSaved=write(kDesk,deskUser,&verifier,sizeof(verifier));
-        else if (deskUser!=userOf(desk_))
-            deskSaved=write(kDesk,deskUser,desk_.record->CredentialBlob,desk_.record->CredentialBlobSize);
-        SecureZeroMemory(&verifier,sizeof(verifier));
-        if (!deskSaved) { AfxMessageBox(L"프로그램 실행 계정을 저장하지 못했습니다."); return; }
-        const bool jobSaved=saveSite(kJob,job_,jobUser,jobPassword);
-        const bool googleSaved=saveSite(kGoogle,google_,googleUser,googlePassword);
-        if (!jobSaved || !googleSaved) {
-            job_=read(kJob); google_=read(kGoogle); desk_=read(kDesk);
-            AfxMessageBox(!jobSaved && !googleSaved ? L"잡스타와 Google 계정을 저장하지 못했습니다."
-                : !jobSaved ? L"잡스타 계정을 저장하지 못했습니다." : L"Google 계정을 저장하지 못했습니다.");
-            return;
-        }
-        for (auto id:{IDC_JOB_PASSWORD,IDC_GOOGLE_PASSWORD,IDC_DESK_PASSWORD,IDC_DESK_REPEAT}) SetDlgItemText(id,L"");
-        CDialog::OnOK();
-    }
-};
-
-class LoginDialog final : public CDialog {
-    const CREDENTIALW& record_;
-public:
-    explicit LoginDialog(const CREDENTIALW& record):CDialog(IDD_DESK_LOGIN),record_(record) {}
-    BOOL OnInitDialog() override {
-        CDialog::OnInitDialog();
-        SetDlgItemText(IDC_LOGIN_ID,record_.UserName);
-        limit(*this,IDC_LOGIN_ID,200);
-        limit(*this,IDC_LOGIN_PASSWORD,256);
-        GetDlgItem(IDC_LOGIN_PASSWORD)->SetFocus();
-        return FALSE;
-    }
-    void OnOK() override {
-        CString user;
-        Password password;
-        GetDlgItemText(IDC_LOGIN_ID,user); user.Trim();
-        GetDlgItemText(IDC_LOGIN_PASSWORD,password.text);
-        SetDlgItemText(IDC_LOGIN_PASSWORD,L"");
-        if (!verify(record_,user,password.text)) {
-            AfxMessageBox(L"프로그램 아이디 또는 비밀번호를 확인하세요.");
-            GetDlgItem(IDC_LOGIN_PASSWORD)->SetFocus();
-            return;
-        }
-        CDialog::OnOK();
-    }
-};
-
 CString hashProfile(const CString& source) {
     BCRYPT_ALG_HANDLE provider=nullptr;
     BCRYPT_HASH_HANDLE hash=nullptr;
@@ -212,29 +30,94 @@ CString hashProfile(const CString& source) {
 }
 } // namespace
 
-bool EditDeskAccounts(CWnd* parent) {
-    AccountDialog dialog(parent);
-    return dialog.DoModal()==IDOK;
-}
-bool AuthenticateDesk() {
-    auto saved=read(kDesk);
-    if (saved.error==ERROR_NOT_FOUND) return EditDeskAccounts(nullptr);
-    if (!saved.record) {
-        AfxMessageBox(L"프로그램 실행 계정을 Windows 자격 증명 관리자에서 읽을 수 없습니다.");
-        return false;
+bool ReadDeskConnection(const CString& ini,DeskConnection& settings) {
+    wchar_t url[2048]{}, origin[512]{}, draft[2048]{}, spreadsheet[256]{};
+    if (!GetPrivateProfileStringW(L"Connection",L"Url",L"",url,_countof(url),ini)) return false;
+    GetPrivateProfileStringW(L"Connection",L"Origin",L"",origin,_countof(origin),ini);
+    GetPrivateProfileStringW(L"Connection",L"DraftUrl",L"",draft,_countof(draft),ini);
+    GetPrivateProfileStringW(L"Connection",L"SpreadsheetId",L"",spreadsheet,_countof(spreadsheet),ini);
+    settings.url=url;
+    settings.origin=origin;
+    settings.draftUrl=draft;
+    settings.spreadsheetId=spreadsheet;
+    settings.connectionKey.Empty();
+    PCREDENTIALW record=nullptr;
+    if (CredReadW(L"JobstarDesk/PCConnection",CRED_TYPE_GENERIC,0,&record)) {
+        if (record->UserName && settings.url==record->UserName &&
+            record->CredentialBlobSize==64*sizeof(wchar_t)) {
+            wchar_t key[65]{};
+            memcpy(key,record->CredentialBlob,record->CredentialBlobSize);
+            settings.connectionKey=key;
+            SecureZeroMemory(key,sizeof(key));
+        }
+        if (record->CredentialBlob && record->CredentialBlobSize)
+            SecureZeroMemory(record->CredentialBlob,record->CredentialBlobSize);
+        CredFree(record);
     }
-    LoginDialog dialog(*saved.record);
-    return dialog.DoModal()==IDOK;
+    return true;
 }
-CString DeskProfileName() {
-    CString identity;
-    for (const auto name:{kDesk,kJob,kGoogle}) {
-        const auto saved=read(name);
-        if (!readable(saved)) return {};
-        const auto id=userOf(saved);
-        CString part;
-        part.Format(L"%d:",id.GetLength());
-        identity+=part+id;
+bool SaveDeskConnection(const CString& ini,const DeskConnection& value) {
+    const CString url=L"Url="+value.url, origin=L"Origin="+value.origin;
+    std::vector<wchar_t> section;
+    section.insert(section.end(),url.GetString(),url.GetString()+url.GetLength()+1);
+    section.insert(section.end(),origin.GetString(),origin.GetString()+origin.GetLength()+1);
+    const CString draft=L"DraftUrl="+value.draftUrl;
+    section.insert(section.end(),draft.GetString(),draft.GetString()+draft.GetLength()+1);
+    const CString spreadsheet=L"SpreadsheetId="+value.spreadsheetId;
+    section.insert(section.end(),spreadsheet.GetString(),spreadsheet.GetString()+spreadsheet.GetLength()+1);
+    section.push_back(0);
+    constexpr wchar_t target[]=L"JobstarDesk/PCConnection";
+    PCREDENTIALW previous=nullptr;
+    if (!CredReadW(target,CRED_TYPE_GENERIC,0,&previous) && GetLastError()!=ERROR_NOT_FOUND) return false;
+    const auto release=[](CREDENTIALW* record) { if (record) {
+        if (record->CredentialBlob && record->CredentialBlobSize)
+            SecureZeroMemory(record->CredentialBlob,record->CredentialBlobSize);
+        CredFree(record);
+    } };
+    std::unique_ptr<CREDENTIALW,decltype(release)> previousKey(previous,release);
+    CREDENTIALW credential{};
+    credential.Type=CRED_TYPE_GENERIC;
+    credential.TargetName=const_cast<LPWSTR>(target);
+    credential.UserName=const_cast<LPWSTR>(value.url.GetString());
+    credential.CredentialBlob=reinterpret_cast<LPBYTE>(const_cast<LPWSTR>(value.connectionKey.GetString()));
+    credential.CredentialBlobSize=static_cast<DWORD>(value.connectionKey.GetLength()*sizeof(wchar_t));
+    credential.Persist=CRED_PERSIST_LOCAL_MACHINE;
+    if (!CredWriteW(&credential,0)) return false;
+    if (WritePrivateProfileSectionW(L"Connection",section.data(),ini)) return true;
+    if (previousKey) CredWriteW(previousKey.get(),0);
+    else CredDeleteW(target,CRED_TYPE_GENERIC,0);
+    return false;
+}
+
+// Commit the legacy profile alias before removing any stored account entries.
+CString DeskProfileName(const CString& ini) {
+    const wchar_t* targets[]={L"JobstarDesk/Startup",L"JobstarDesk/Jobstar",L"JobstarDesk/Google"};
+    wchar_t stored[100]{};
+    GetPrivateProfileStringW(L"Browser",L"ProfileAlias",L"",stored,_countof(stored),ini);
+    CString profile(stored);
+    const CString prefix=L"계정-";
+    const CString digest=profile.Mid(prefix.GetLength());
+    if (profile.Left(prefix.GetLength())!=prefix || digest.GetLength()!=64 ||
+        digest.SpanIncluding(L"0123456789abcdef")!=digest) {
+        CString identity;
+        for (const auto target:targets) {
+            PCREDENTIALW credential=nullptr;
+            if (!CredReadW(target,CRED_TYPE_GENERIC,0,&credential) && GetLastError()!=ERROR_NOT_FOUND) return {};
+            CString id;
+            if (credential) {
+                if (credential->UserName) id=credential->UserName;
+                if (credential->CredentialBlob && credential->CredentialBlobSize)
+                    SecureZeroMemory(credential->CredentialBlob,credential->CredentialBlobSize);
+                CredFree(credential);
+            }
+            CString part;
+            part.Format(L"%d:",id.GetLength());
+            identity+=part+id;
+        }
+        profile=hashProfile(identity);
+        if (profile.IsEmpty() || !WritePrivateProfileStringW(L"Browser",L"ProfileAlias",profile,ini)) return {};
     }
-    return hashProfile(identity);
+    for (const auto target:targets)
+        if (!CredDeleteW(target,CRED_TYPE_GENERIC,0) && GetLastError()!=ERROR_NOT_FOUND) return {};
+    return profile;
 }

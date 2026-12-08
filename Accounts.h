@@ -1,7 +1,6 @@
-#pragma once
+﻿#pragma once
 #include <afxwin.h>
-
-// Runs before any browser views are created.
-bool AuthenticateDesk();
-bool EditDeskAccounts(CWnd* parent);
-CString DeskProfileName();
+struct DeskConnection { CString url, origin, draftUrl, spreadsheetId, connectionKey; };
+bool SaveDeskConnection(const CString& ini,const DeskConnection& settings);
+bool ReadDeskConnection(const CString& ini,DeskConnection& settings);
+CString DeskProfileName(const CString& ini);
